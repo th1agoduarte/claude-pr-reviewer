@@ -1,0 +1,183 @@
+# ════════════════════════════════════════════════════════════════════════
+#  Step template: Claude PR Review (Python)
+#
+#  Equivalente em Python da extensão ClaudePRReview@2. Roda como um step
+#  reutilizável de pipeline — não precisa instalar extensão no Azure DevOps.
+#
+#  O template baixa o script `claude_pr_review.py` deste próprio repositório
+#  de templates (via API de Items do Azure DevOps, usando System.AccessToken)
+#  e o executa. Assim NÃO é necessário um checkout extra que atrapalharia o
+#  diff do repositório do consumidor.
+#
+#  Uso (no pipeline consumidor):
+#
+#    resources:
+#      repositories:
+#        - repository: templates
+#          type: git
+#          name: Projeto Tela Única/GVC-Pipeline-Templates
+#          ref: refs/heads/main
+#
+#    steps:
+#      - template: tools/azure-pipeline-claude-review-template.yml@templates
+#        parameters:
+#          oauthToken: $(CLAUDE_CODE_OAUTH_TOKEN)   # variável secreta
+#
+#  Pré-requisitos:
+#    - O step de checkout do consumidor deve trazer o histórico (fetchDepth: 0)
+#      para que o `git diff origin/<target>...HEAD` funcione.
+#    - System.AccessToken precisa de permissão "Contribute to pull requests"
+#      (ou informe um PAT via parâmetro `azureDevOpsPat`).
+# ════════════════════════════════════════════════════════════════════════
+
+parameters:
+  # ─── Identificação do script no repo de templates ─────────────────────
+  - name: templatesRepository
+    type: string
+    default: GVC-Pipeline-Templates
+  - name: scriptPath
+    type: string
+    default: /tools/claude-review/claude_pr_review.py
+  - name: scriptRef
+    type: string
+    default: main
+
+  # ─── Autenticação ─────────────────────────────────────────────────────
+  - name: authMethod
+    type: string
+    default: subscription
+    values:
+      - subscription
+      - apikey
+  - name: oauthToken
+    type: string
+    default: ''
+  - name: apiKey
+    type: string
+    default: ''
+  - name: azureDevOpsPat
+    type: string
+    default: ''
+
+  # ─── Modelo e idioma ──────────────────────────────────────────────────
+  - name: model
+    type: string
+    default: claude-sonnet-4-5-20250929
+  - name: reviewLanguage
+    type: string
+    default: pt-br
+
+  # ─── Filtros de arquivo ───────────────────────────────────────────────
+  - name: fileExtensions
+    type: string
+    default: ts,js,tsx,jsx,py,php,vue,cs,java,go,rb,rs,kt,swift,cpp,c,h,md,json,yml,yaml
+  - name: excludePaths
+    type: string
+    default: node_modules,dist,build,vendor,.next,__pycache__
+  - name: maxDiffSize
+    type: string
+    default: '150000'
+  - name: maxFileDiffSize
+    type: string
+    default: ''
+
+  # ─── Avançado ─────────────────────────────────────────────────────────
+  - name: customPrompt
+    type: string
+    default: ''
+  - name: maxTurns
+    type: string
+    default: '1'
+  - name: failOnError
+    type: boolean
+    default: false
+  - name: postComment
+    type: boolean
+    default: true
+  - name: perFileReview
+    type: boolean
+    default: true
+  - name: teamsWebhookUrl
+    type: string
+    default: ''
+
+  # ─── Tooling ──────────────────────────────────────────────────────────
+  - name: nodeVersion
+    type: string
+    default: '20.x'
+  - name: pythonVersion
+    type: string
+    default: '3.x'
+  - name: displayName
+    type: string
+    default: 'Claude PR Review'
+  - name: condition
+    type: string
+    default: eq(variables['Build.Reason'], 'PullRequest')
+
+steps:
+  - task: NodeTool@0
+    displayName: 'Setup Node.js ${{ parameters.nodeVersion }} (Claude Code CLI)'
+    condition: ${{ parameters.condition }}
+    inputs:
+      versionSpec: ${{ parameters.nodeVersion }}
+
+  - task: UsePythonVersion@0
+    displayName: 'Setup Python ${{ parameters.pythonVersion }}'
+    condition: ${{ parameters.condition }}
+    inputs:
+      versionSpec: ${{ parameters.pythonVersion }}
+
+  - task: Bash@3
+    displayName: '${{ parameters.displayName }}'
+    condition: ${{ parameters.condition }}
+    env:
+      # System.AccessToken NÃO é exposto como env por padrão — mapeie aqui.
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)
+      # Configuração do review (lida pelo script via env)
+      CLAUDE_AUTH_METHOD: ${{ parameters.authMethod }}
+      CLAUDE_OAUTH_TOKEN: ${{ parameters.oauthToken }}
+      CLAUDE_API_KEY: ${{ parameters.apiKey }}
+      CLAUDE_AZURE_DEVOPS_PAT: ${{ parameters.azureDevOpsPat }}
+      CLAUDE_MODEL: ${{ parameters.model }}
+      CLAUDE_REVIEW_LANGUAGE: ${{ parameters.reviewLanguage }}
+      CLAUDE_FILE_EXTENSIONS: ${{ parameters.fileExtensions }}
+      CLAUDE_EXCLUDE_PATHS: ${{ parameters.excludePaths }}
+      CLAUDE_MAX_DIFF_SIZE: ${{ parameters.maxDiffSize }}
+      CLAUDE_MAX_FILE_DIFF_SIZE: ${{ parameters.maxFileDiffSize }}
+      CLAUDE_CUSTOM_PROMPT: ${{ parameters.customPrompt }}
+      CLAUDE_MAX_TURNS: ${{ parameters.maxTurns }}
+      CLAUDE_FAIL_ON_ERROR: ${{ lower(parameters.failOnError) }}
+      CLAUDE_POST_COMMENT: ${{ lower(parameters.postComment) }}
+      CLAUDE_PER_FILE_REVIEW: ${{ lower(parameters.perFileReview) }}
+      CLAUDE_TEAMS_WEBHOOK_URL: ${{ parameters.teamsWebhookUrl }}
+    inputs:
+      targetType: inline
+      failOnStderr: false
+      workingDirectory: $(Build.SourcesDirectory)
+      script: |
+        set -euo pipefail
+
+        SCRIPT="$(Agent.TempDirectory)/claude_pr_review.py"
+        ORG="$(System.CollectionUri)"
+        PROJECT="$(System.TeamProject)"
+        REPO="${{ parameters.templatesRepository }}"
+        ITEM_PATH="${{ parameters.scriptPath }}"
+        REF="${{ parameters.scriptRef }}"
+
+        echo "📥 Baixando claude_pr_review.py de ${REPO}${ITEM_PATH} (ref ${REF})..."
+        URL="${ORG}${PROJECT}/_apis/git/repositories/${REPO}/items?path=${ITEM_PATH}&versionDescriptor.version=${REF}&versionDescriptor.versionType=branch&api-version=7.1"
+
+        HTTP_CODE=$(curl -sS -w "%{http_code}" -o "${SCRIPT}" \
+          -H "Authorization: Bearer ${SYSTEM_ACCESSTOKEN}" \
+          -H "Accept: text/plain" \
+          "${URL}")
+
+        if [ "${HTTP_CODE}" != "200" ]; then
+          echo "##vso[task.logissue type=error]Falha ao baixar o script (HTTP ${HTTP_CODE}). Verifique o nome do repo de templates e a permissão do System.AccessToken."
+          cat "${SCRIPT}" || true
+          exit 1
+        fi
+
+        echo "✅ Script baixado. Executando review..."
+        python3 "${SCRIPT}"
