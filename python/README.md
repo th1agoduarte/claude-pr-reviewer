@@ -1,9 +1,9 @@
-# Claude PR Review — versão Python (step de pipeline)
+# Claude PR Review — versão Python (stage template)
 
 Equivalente em **Python** da extensão `ClaudePRReview@2`, para rodar como um
-**step template reutilizável** dentro do repositório `GVC-Pipeline-Templates`,
-ao lado dos demais (`azure-pipeline-sonar-template.yml`, `validate-commits`,
-etc.) — **sem precisar instalar uma extensão** no Azure DevOps.
+**stage template reutilizável** dentro do repositório `GVC-Pipeline-Templates`,
+ao lado dos demais (`pr/`, `ci/`, `cd/`, `tools/`) — **sem precisar instalar uma
+extensão** no Azure DevOps.
 
 Mantém **paridade total** com a extensão:
 
@@ -19,83 +19,98 @@ Mantém **paridade total** com a extensão:
 
 ## Conteúdo
 
-| Arquivo | Onde colocar no `GVC-Pipeline-Templates` |
+| Arquivo (aqui) | Onde colocar no `GVC-Pipeline-Templates` |
 |---|---|
 | `tools/claude-review/claude_pr_review.py` | `templates/tools/claude-review/claude_pr_review.py` |
-| `tools/azure-pipeline-claude-review-template.yml` | `templates/tools/azure-pipeline-claude-review-template.yml` |
+| `tools/azure-pipeline-claude-review-template.yml` | `templates/tools/azure-pipeline-claude-review-template.yml` (substitui o atual) |
+
+> **Drop-in:** o `azure-pipeline-claude-review-template.yml` é um **stage
+> template** com os **mesmos parâmetros e a mesma estrutura** do atual (baseado
+> na extensão `ClaudePRReview@2`). Os pipelines consumidores **não precisam
+> mudar** — basta atualizar este arquivo + adicionar o `.py` no repo de templates.
 
 ## Como funciona
 
-O template YAML **baixa o `claude_pr_review.py`** do próprio repo de templates
-(via API de *Items* do Azure DevOps, usando `System.AccessToken`) e o executa.
-Isso evita um `checkout` extra que atrapalharia o `git diff` do repo do
+O stage faz `checkout: self` (repo do consumidor, necessário para o diff),
+instala Node 20 e Python 3, e então **baixa o `claude_pr_review.py`** do próprio
+repo de templates (via API de *Items*, usando `System.AccessToken`) e o executa.
+Baixar em vez de fazer um segundo `checkout` evita bagunçar o `git diff` do
 consumidor. O script:
 
 1. Lê a configuração das variáveis `CLAUDE_*` (injetadas pelo template)
 2. Extrai o contexto da PR das variáveis predefinidas (`System.PullRequest.*`)
-3. Roda `git diff origin/<target>...HEAD` (por isso o checkout precisa de histórico)
+3. Roda `git diff origin/<target>...HEAD` (por isso o checkout usa `fetchDepth: 0`)
 4. Instala/roda o Claude Code CLI e posta os comentários via REST API
 
-## Uso no pipeline consumidor
+## Uso no pipeline consumidor (inalterado)
+
+A chamada continua **idêntica** à de hoje:
 
 ```yaml
 resources:
   repositories:
-    - repository: templates
+    - repository: pipeline_templates
       type: git
-      name: Projeto Tela Única/GVC-Pipeline-Templates
+      name: GVC-Pipeline-Templates
       ref: refs/heads/main
 
-steps:
-  - checkout: self
-    fetchDepth: 0          # necessário para o diff funcionar
-
-  - template: tools/azure-pipeline-claude-review-template.yml@templates
+stages:
+  - template: templates/tools/azure-pipeline-claude-review-template.yml@pipeline_templates
     parameters:
-      oauthToken: $(CLAUDE_CODE_OAUTH_TOKEN)   # variável SECRETA
-      # opcionais (mostrando os defaults):
-      # model: claude-sonnet-4-5-20250929
-      # reviewLanguage: pt-br
-      # perFileReview: true
-      # postComment: true
-      # failOnError: false
-      # teamsWebhookUrl: $(TEAMS_WEBHOOK_URL)
+      dependsOn: PR_Validation
+      reviewLanguage: 'pt-br'
+      fileExtensions: 'cs,csproj,json,yml,yaml,sln'
+      excludePaths: 'bin,obj,Migrations,*.test.*,*.spec.*'
+      customPrompt: |
+        Regras adicionais do nosso time:
+        - Todos os endpoints devem ter tratamento de erro
 ```
+
+### Variáveis esperadas (já usadas hoje, via variable groups)
+
+| Variável | Origem | Uso |
+|---|---|---|
+| `CLAUDE_OAUTH_TOKEN` | `claude-secrets` (secreta) | Token do `claude setup-token` |
+| `TEAMS_WEBHOOK_URL` | var group | Notificação no Teams (opcional) |
+| `AZURE_DEVOPS_PAT` | var group | PAT alternativo (opcional) |
+| `REVIEW_LANGUAGE` | var group | Override do idioma (opcional) |
+| `System.AccessToken` | automático | Postar comentários + baixar o script |
 
 ### Pré-requisitos
 
-- **`fetchDepth: 0`** no checkout (o diff usa `origin/<target>...HEAD`).
-- **`System.AccessToken`** com permissão *"Contribute to pull requests"*
-  no Build Service — ou informe um PAT via `azureDevOpsPat`.
+- **`fetchDepth: 0`** (já está no template) — o diff usa `origin/<target>...HEAD`.
+- **`System.AccessToken`** com permissão *"Contribute to pull requests"* no
+  Build Service, **e** leitura no repo `GVC-Pipeline-Templates` (para baixar o
+  script). Alternativamente, informe um PAT via `AZURE_DEVOPS_PAT`.
 - Gere o OAuth token uma vez com `claude setup-token` e guarde como **variável
-  secreta** (`CLAUDE_CODE_OAUTH_TOKEN`).
+  secreta** `CLAUDE_OAUTH_TOKEN`.
 
 ## Parâmetros do template
 
-Espelham os inputs da extensão (`task.json`):
+Espelham os da versão anterior + alguns novos opcionais:
 
 | Parâmetro | Default | Descrição |
 |---|---|---|
-| `authMethod` | `subscription` | `subscription` (OAuth) ou `apikey` |
-| `oauthToken` | — | Token do `claude setup-token` (secreto) |
-| `apiKey` | — | Anthropic API key (se `authMethod: apikey`) |
-| `azureDevOpsPat` | — | PAT alternativo ao `System.AccessToken` |
-| `model` | `claude-sonnet-4-5-20250929` | Modelo Claude |
-| `reviewLanguage` | `pt-br` | `pt-br` / `en` / `es` |
 | `fileExtensions` | `ts,js,...,yaml` | Extensões analisadas (CSV) |
-| `excludePaths` | `node_modules,dist,...` | Caminhos excluídos (CSV) |
+| `excludePaths` | `node_modules,...` | Caminhos excluídos (CSV) |
+| `customPrompt` | (regras do time) | Instruções adicionais |
+| `model` | `claude-sonnet-4-5-20250929` | Modelo Claude |
+| `reviewLanguage` | `en` | `pt-br` / `en` / `es` |
+| `perFileReview` | `true` | Comentários por arquivo na aba *Files* |
+| `postComment` | `true` | Postar comentário na PR |
+| `failOnError` | `false` | Falhar pipeline em erro do CLI |
+| `dependsOn` | `''` | Stage do qual depende (ex: `PR_Validation`) |
 | `maxDiffSize` | `150000` | Limite total do diff (chars) |
 | `maxFileDiffSize` | vazio | Limite por arquivo (per-file) |
-| `customPrompt` | — | Instruções adicionais |
 | `maxTurns` | `1` | Turnos do Claude Code |
-| `failOnError` | `false` | Falhar pipeline em erro do CLI |
-| `postComment` | `true` | Postar comentário na PR |
-| `perFileReview` | `true` | Comentários por arquivo na aba *Files* |
-| `teamsWebhookUrl` | — | Webhook do Teams (Power Automate) |
+| `authMethod` | `subscription` | `subscription` (OAuth) ou `apikey` |
+| `templatesRepository` | `GVC-Pipeline-Templates` | Repo de onde baixar o `.py` |
+| `scriptPath` | `/templates/tools/claude-review/claude_pr_review.py` | Caminho do `.py` no repo |
+| `scriptRef` | `main` | Branch/ref do repo de templates |
 
 ## Rodar localmente / testar
 
-O script é autocontido (só stdlib). Para um smoke test sem o CLI:
+O script é autocontido (só stdlib). Smoke test sem o CLI:
 
 ```bash
 python3 -m py_compile tools/claude-review/claude_pr_review.py

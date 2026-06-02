@@ -78,6 +78,15 @@ def set_output_variable(name: str, value: str) -> None:
 #  Leitura de inputs (variáveis de ambiente)
 # ════════════════════════════════════════════════════════════════════════
 
+def _clean_macro(value: str) -> str:
+    """Variáveis de pipeline não definidas chegam como o literal '$(NomeVar)'.
+    Trata esse caso (e o placeholder vazio) como string vazia."""
+    v = value.strip()
+    if v.startswith("$(") and v.endswith(")"):
+        return ""
+    return v
+
+
 def _env(name: str, default: str = "") -> str:
     return (os.environ.get(name) or default).strip()
 
@@ -123,13 +132,13 @@ class Inputs:
 
 
 def read_inputs() -> Inputs:
-    teams_raw = _env("CLAUDE_TEAMS_WEBHOOK_URL")
+    teams_raw = _clean_macro(_env("CLAUDE_TEAMS_WEBHOOK_URL"))
     teams = teams_raw if teams_raw.startswith("http") else ""
 
     return Inputs(
         auth_method=_env("CLAUDE_AUTH_METHOD", "subscription"),
-        oauth_token=_env("CLAUDE_OAUTH_TOKEN"),
-        api_key=_env("CLAUDE_API_KEY"),
+        oauth_token=_clean_macro(_env("CLAUDE_OAUTH_TOKEN")),
+        api_key=_clean_macro(_env("CLAUDE_API_KEY")),
         model=_env("CLAUDE_MODEL", "claude-sonnet-4-5-20250929"),
         review_language=_env("CLAUDE_REVIEW_LANGUAGE", "pt-br"),
         file_extensions=_split_csv(
@@ -581,13 +590,14 @@ def get_pipeline_context() -> Optional[AzureDevOpsContext]:
     source_branch = _env("SYSTEM_PULLREQUEST_SOURCEBRANCH")
     target_branch = _env("SYSTEM_PULLREQUEST_TARGETBRANCH")
 
-    custom_pat = _env("CLAUDE_AZURE_DEVOPS_PAT")
+    custom_pat = _clean_macro(_env("CLAUDE_AZURE_DEVOPS_PAT"))
+    env_pat = _clean_macro(_env("AZURE_DEVOPS_PAT"))
     access_token = (
         custom_pat
-        or _env("AZURE_DEVOPS_PAT")
+        or env_pat
         or _env("SYSTEM_ACCESSTOKEN")
     )
-    use_basic_auth = bool(custom_pat or _env("AZURE_DEVOPS_PAT"))
+    use_basic_auth = bool(custom_pat or env_pat)
 
     if use_basic_auth:
         log("🔑 Usando PAT customizado para autenticação no Azure DevOps.")
